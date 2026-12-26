@@ -1,0 +1,12 @@
+// Все игровые числа в одном месте
+export const CFG = {
+  dayLength: 600,          // секунд на полные сутки
+  startHour: 9,
+  chunkSize: 64, chunkSegments: 32, viewChunks: 4,
+  poiSpacing: 900,         // метров между постройками у шоссе
+  walkSpeed: 3.4, runSpeed: 6.2, jumpSpeed: 4.6, reach: 3.4,
+  frameMass: 520,
+  wheelRadius: 0.4, maxSteer: 0.55,
+  tankCapacity: 40, oilCapacity: 4, coolantCapacity: 6,
+};
+export const GARAGE = { x0: 13, x1: 27, z0: -6, z1: 6 };

@@ -1,0 +1,31 @@
+// Стартовый сценарий и находки у дороги
+import { hash } from './noise.js';
+
+export function populateGarage(items) {
+  const H = Math.PI / 2, put = (t, x, y, z, yaw, roll) => items.spawn(t, x, y, z, yaw, roll);
+  // на полу вокруг рамы
+  put('wheel', 18.6, .41, 2.3, H); put('wheel', 20.0, .41, 2.5, H + .3);
+  put('wheel', 18.8, .41, -2.4, H); put('wheel', 20.4, .41, -2.5, H - .2);
+  put('engine', 16.4, .36, -2.1, .4);
+  put('v8', 24.3, .39, 3.2, -.5);
+  put('doorL', 22.0, .41, 3.1, H); put('doorR', 22.2, .41, -3.1, H);
+  put('hood', 16.6, .06, -3.9, .2); put('trunk', 24.3, .06, -3.4, H);
+  put('bumper', 14.8, .1, -3.0, H); put('bumper', 23.8, .1, 1.6, H);
+  put('seat', 22.8, .3, 1.9, -2); put('seat', 23.6, .3, -1.9, -1);
+  // северный и южный стеллажи (верх полки 0.94)
+  put('battery', 17.0, 1.09, 5.35); put('steering', 18.2, 1.16, 5.35, H * 2);
+  put('headlight', 19.3, 1.08, 5.35); put('headlight', 19.8, 1.08, 5.35);
+  put('radiator', 21.6, 1.21, 5.35);
+  put('fuelCan', 17.0, 1.2, -5.35, H); put('fuelCan', 17.8, 1.2, -5.35, H);
+  put('oilCan', 19.2, 1.2, -5.35, H); put('coolCan', 20.4, 1.2, -5.35, H);
+  put('tank', 22.3, 1.09, -5.35);
+}
+
+const spawned = new Set();
+export function populatePoi(items, p) {
+  if (spawned.has(p.k)) return;
+  spawned.add(p.k);
+  items.spawn('fuelCan', p.x, .26, p.z + 2);
+  const extra = ['wheel', 'oilCan', 'coolCan', 'battery', 'headlight', 'v8'][Math.floor(hash(p.k, 11) * 6)];
+  items.spawn(extra, p.x + 1.2, .5, p.z - 2);
+}

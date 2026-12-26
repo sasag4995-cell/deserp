@@ -1,0 +1,64 @@
+// Неснимаемый кузов: рама, крылья, кабина
+import * as THREE from 'three';
+import { box, cyl, mesh } from './materials.js';
+import { rbox, tube, torus, rot, bake } from './geo.js';
+
+// боковая панель крыла с колёсной аркой
+function fender(mat, z0, z1, wheelZ, top) {
+  const s = new THREE.Shape(), R = .5, cy = -.12, y0 = .04;
+  s.moveTo(z0, y0);
+  const a = Math.asin((y0 - cy) / R);
+  s.lineTo(wheelZ - Math.cos(a) * R, y0);
+  s.absarc(wheelZ, cy, R, Math.PI - a, a, true);
+  s.lineTo(z1, y0); s.lineTo(z1, top - .08); s.quadraticCurveTo(z1, top, z1 - .1, top);
+  s.lineTo(z0 + .1, top); s.quadraticCurveTo(z0, top, z0, top - .08); s.closePath();
+  const g = new THREE.ExtrudeGeometry(s, { depth: .07, bevelEnabled: true, bevelSize: .018, bevelThickness: .018, bevelSegments: 2, curveSegments: 20 });
+  g.rotateY(-Math.PI / 2); g.translate(.035, 0, 0);
+  return mesh(g, mat);
+}
+
+export function buildBody(m) {
+  const g = new THREE.Group();
+  const add = (...a) => g.add(box(...a)), r = (...a) => g.add(rbox(...a));
+  for (const s of [-1, 1]) {
+    r(.13, .16, 4.3, m.dark, s * .58, -.01, 0);
+    for (const [z0, z1, wz] of [[.78, 2.16, 1.35], [-2.16, -.82, -1.35]]) {
+      const f = fender(m.paint, z0, z1, wz, .68); f.position.x = s * .87; g.add(f);
+      g.add(torus(.505, .035, m.dark, s * .915, -.12, wz, 0, Math.PI / 2, 0, Math.PI - .66).rotateZ(.33));
+    }
+    r(.09, .2, 1.62, m.paint, s * .87, .07, -.02);                 // порог
+    r(.2, .035, 1.55, m.steel, s * .95, -.06, -.02);               // подножка
+    g.add(tube([[s * .83, .68, .82], [s * .8, 1.42, .6]], .045, m.paint, 4));
+    g.add(tube([[s * .83, .68, -1.05], [s * .8, 1.42, -.96]], .055, m.paint, 4));
+    r(.06, .1, 1.62, m.paint, s * .81, 1.41, -.18);
+    g.add(rbox(.09, .2, .05, m.red, s * .77, .46, -2.19), rbox(.09, .08, .05, m.yellow, s * .77, .3, -2.19));
+    g.add(tube([[s * .72, 1.52, .5], [s * .72, 1.62, .4], [s * .72, 1.62, -.8], [s * .72, 1.52, -.9]], .022, m.dark, 16));
+    g.add(tube([[s * .15, .75, .72], [s * .5, .8, .7]], .008, m.dark, 2));   // дворники
+  }
+  for (const z of [-2.1, -1.1, .2, 2.1]) add(1.25, .1, .13, m.dark, 0, 0, z);
+  for (const z of [-1.35, 1.35]) g.add(rot(cyl(.045, 1.7, m.dark, 0, -.14, z, 10), 0, 0, Math.PI / 2), mesh(new THREE.SphereGeometry(.13, 12, 10), m.rust, 0, -.14, z));
+  g.add(rot(cyl(.035, 2.6, m.steel, 0, -.12, 0, 8), Math.PI / 2));
+  g.add(tube([[.3, .02, 1], [.42, -.13, .5], [.42, -.13, -1.6], [.5, -.12, -2.28]], .045, m.rust, 30));
+  add(1.75, .05, 1.85, m.rust, 0, .06, -.14);
+  for (let i = -5; i <= 5; i++) add(.02, .012, 1.8, m.dark, i * .14, .09, -.14);
+  r(1.74, .66, .07, m.paint, 0, .42, .8);
+  r(1.72, .2, .3, m.dark, 0, .66, .66, .08);
+  for (const x of [.3, .48, .65]) g.add(rot(cyl(.065, .02, m.steel, x, .69, .5, 20), Math.PI / 2), rot(cyl(.052, .022, m.rubber, x, .69, .497, 20), Math.PI / 2));
+  r(.45, .1, .02, m.wood, -.4, .66, .505);
+  g.add(tube([[0, .09, .3], [0, .3, .22], [.02, .42, .12]], .018, m.steel, 8), mesh(new THREE.SphereGeometry(.042, 12, 10), m.rubber, .02, .43, .11));
+  r(1.74, .66, .08, m.paint, 0, .42, -1.08);
+  r(1.78, .1, 1.74, m.paint, 0, 1.47, -.18, .05);
+  for (const z of [-.7, -.2, .3]) r(1.46, .025, .05, m.dark, 0, 1.62, z);
+  for (const [y, z, t] of [[1.41, .6, -.3], [.74, .8, -.3]]) g.add(rot(rbox(1.62, .06, .06, m.paint, 0, y, z), t));
+  g.add(rot(box(1.58, .66, .02, m.glass, 0, 1.08, .7), -.29), rot(box(1.56, .62, .02, m.glass, 0, 1.08, -1.02), .12));
+  g.add(box(.12, .05, .03, m.steel, 0, 1.32, .58));
+  r(1.74, .52, .08, m.paint, 0, .42, -2.13);
+  r(.5, .16, .02, m.yellow, 0, .4, -2.18); add(.34, .045, .025, m.dark, 0, .4, -2.18);
+  add(1.64, .05, 1, m.dark, 0, .2, -1.6);
+  // решётка радиатора
+  r(1.72, .13, .08, m.paint, 0, .67, 2.1); r(1.72, .13, .1, m.paint, 0, .14, 2.1);
+  for (const s of [-1, 1]) r(.42, .5, .07, m.paint, s * .65, .4, 2.08);
+  for (let i = -6; i <= 6; i++) r(.028, .4, .035, m.steel, i * .065, .4, 2.12, .012);
+  r(.88, .035, .045, m.steel, 0, .59, 2.13); r(.88, .035, .045, m.steel, 0, .21, 2.13);
+  return bake(g);
+}

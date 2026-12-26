@@ -1,0 +1,69 @@
+// Клавиатура, мышь и сенсорный экран сводятся к одному объекту состояния
+export class Input {
+  constructor(surface) {
+    this.keys = new Set(); this.touch = {}; this.stick = { x: 0, y: 0 };
+    this.lookX = 0; this.lookY = 0; this.pressed = new Set(); this.zoom = 0;
+    const bind = { KeyE: 'primary', KeyF: 'action', KeyV: 'view', KeyG: 'drop', KeyI: 'ignition', KeyL: 'lights', Tab: 'inventory', KeyT: 'time' };
+    addEventListener('keydown', e => {
+      if (e.code === 'Space' || e.code === 'Tab' || e.code.startsWith('Arrow')) e.preventDefault();
+      if (!e.repeat && bind[e.code]) this.pressed.add(bind[e.code]);
+      this.keys.add(e.code);
+    });
+    addEventListener('keyup', e => this.keys.delete(e.code));
+    addEventListener('blur', () => { this.keys.clear(); this.touch = {}; });
+
+    let drag = null;
+    surface.addEventListener('pointerdown', e => {
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      surface.setPointerCapture(e.pointerId);
+      if (e.pointerType === 'mouse') surface.requestPointerLock?.()?.catch?.(() => {});
+    });
+    surface.addEventListener('pointermove', e => {
+      if (document.pointerLockElement === surface) { this.lookX += e.movementX; this.lookY += e.movementY; return; }
+      if (drag?.id !== e.pointerId) return;
+      this.lookX += (e.clientX - drag.x) * 1.8; this.lookY += (e.clientY - drag.y) * 1.8;
+      drag.x = e.clientX; drag.y = e.clientY;
+    });
+    for (const t of ['pointerup', 'pointercancel']) surface.addEventListener(t, () => drag = null);
+    surface.addEventListener('wheel', e => { this.zoom += Math.sign(e.deltaY); }, { passive: true });
+    addEventListener('contextmenu', e => e.preventDefault());
+
+    document.querySelectorAll('[data-hold]').forEach(b => {
+      const k = b.dataset.hold;
+      b.addEventListener('pointerdown', e => { e.preventDefault(); b.setPointerCapture(e.pointerId); this.touch[k] = true; });
+      for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(t, () => this.touch[k] = false);
+    });
+    document.querySelectorAll('[data-press]').forEach(b => b.addEventListener('pointerdown', e => { e.preventDefault(); this.pressed.add(b.dataset.press); }));
+
+    const stick = document.getElementById('stick'), knob = stick.firstElementChild;
+    let sid = null;
+    const moveStick = e => {
+      const r = stick.getBoundingClientRect();
+      let x = (e.clientX - r.left - r.width / 2) / (r.width / 2), y = (e.clientY - r.top - r.height / 2) / (r.height / 2);
+      const l = Math.max(1, Math.hypot(x, y)); x /= l; y /= l;
+      this.stick = { x, y: -y }; knob.style.transform = `translate(${x * 36}px, ${y * 36}px)`;
+    };
+    stick.addEventListener('pointerdown', e => { sid = e.pointerId; stick.setPointerCapture(sid); moveStick(e); });
+    stick.addEventListener('pointermove', e => { if (e.pointerId === sid) moveStick(e); });
+    for (const t of ['pointerup', 'pointercancel']) stick.addEventListener(t, () => { sid = null; this.stick = { x: 0, y: 0 }; knob.style.transform = ''; });
+  }
+  #k(...c) { return c.some(k => this.keys.has(k)); }
+  get state() {
+    const k = (a, b) => (this.#k(...a) ? 1 : 0) - (this.#k(...b) ? 1 : 0);
+    const t = this.touch;
+    const fwd = k(['KeyW', 'ArrowUp'], ['KeyS', 'ArrowDown']), side = k(['KeyD', 'ArrowRight'], ['KeyA', 'ArrowLeft']);
+    return {
+      moveX: side || this.stick.x, moveY: fwd || this.stick.y,
+      run: this.#k('ShiftLeft', 'ShiftRight') || Math.hypot(this.stick.x, this.stick.y) > .95,
+      jump: this.#k('Space') || t.jump,
+      throttle: fwd || (t.gas ? 1 : 0) - (t.brake ? 1 : 0),
+      steer: -side || (t.left ? 1 : 0) - (t.right ? 1 : 0),
+      handbrake: this.#k('Space') || t.handbrake,
+      holdAction: this.#k('KeyF') || t.action,
+    };
+  }
+  consume() {
+    const r = { pressed: this.pressed, lookX: this.lookX, lookY: this.lookY, zoom: this.zoom };
+    this.pressed = new Set(); this.lookX = this.lookY = this.zoom = 0; return r;
+  }
+}

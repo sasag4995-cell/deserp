@@ -1,0 +1,193 @@
+// Бесконечная пустыня: чанки рельефа, шоссе, растительность, постройки, гараж
+import * as THREE from 'three';
+import * as CANNON from 'cannon-es';
+import { CFG, GARAGE } from './config.js';
+import { noise, hash, rng } from './noise.js';
+import { mesh, box } from './materials.js';
+import { buildGarage } from './garage.js';
+
+const smooth = THREE.MathUtils.smoothstep;
+const PC = 32, PE = 2; // физический чанк и шаг его сетки
+
+export function poiAt(k) {
+  return { k, z: k * CFG.poiSpacing, x: hash(k, 7) > .5 ? 22 : -22, type: ['station', 'ruin', 'shed'][Math.floor(hash(k, 3) * 3)] };
+}
+function rectDist(x, z, x0, x1, z0, z1) { return Math.hypot(Math.max(x0 - x, 0, x - x1), Math.max(z0 - z, 0, z - z1)); }
+
+export function heightAt(x, z) {
+  let flat = smooth(Math.abs(x), 8, 34);
+  flat = Math.min(flat, smooth(rectDist(x, z, 4, 30, -10, 10), 0, 18));
+  const k = Math.round(z / CFG.poiSpacing);
+  if (k !== 0) { const p = poiAt(k); flat = Math.min(flat, smooth(Math.hypot(x - p.x, z - p.z), 14, 32)); }
+  if (flat <= 0) return 0;
+  const dune = Math.pow(1 - Math.abs(noise(x * .018 + noise(z * .01, x * .01) * 2, z * .03) * 2 - 1), 2) * 6;
+  return flat * (dune * noise(x * .006 + 9, z * .006) * 1.5 + noise(x * .09, z * .09) * .5);
+}
+
+export class World {
+  constructor(scene, physics, mats) {
+    this.scene = scene; this.physics = physics; this.m = mats;
+    this.chunks = new Map(); this.pchunks = new Map(); this.pois = new Map();
+    this.colliders = [];      // {min,max} для персонажа
+    this.solidMeshes = [];    // не дают камере проходить сквозь стены
+        this.cactusGeo = this.#cactusGeometry();
+    this.rockGeo = new THREE.DodecahedronGeometry(1, 0);
+    this.road = mesh(new THREE.PlaneGeometry(9, 1200), mats.asphalt);
+    this.road.rotation.x = -Math.PI / 2; this.road.castShadow = false;
+    scene.add(this.road);
+    this.lamp = buildGarage(this);
+  }
+
+  #cactusGeometry() {
+    const parts = [[0, 1.3, 0, .24, 2.6], [.45, 1.4, 0, .13, .6], [.62, 1.8, 0, .13, .9], [-.4, 1.0, 0, .12, .55], [-.55, 1.35, 0, .12, .8]];
+    const pos = [], nor = [];
+    parts.forEach(([x, y, z, r, h], i) => {
+      const g = new THREE.CapsuleGeometry(r, h - r, 3, 9);
+      if (i === 1 || i === 3) g.rotateZ(Math.PI / 2);
+      g.translate(x, y, z);
+      const n = g.toNonIndexed();
+      pos.push(...n.attributes.position.array); nor.push(...n.attributes.normal.array);
+    });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    return g;
+  }
+
+  // Статичная коробка: картинка + физика + препятствие для персонажа
+  solid(w, h, d, mat, x, y, z, group = this.scene) {
+    const m = box(w, h, d, mat, x, y, z);
+    group.add(m); this.solidMeshes.push(m);
+    const body = new CANNON.Body({ mass: 0, shape: new CANNON.Box(new CANNON.Vec3(w / 2, h / 2, d / 2)), position: new CANNON.Vec3(x, y, z) });
+    this.physics.addBody(body);
+    const col = { min: { x: x - w / 2, y: y - h / 2, z: z - d / 2 }, max: { x: x + w / 2, y: y + h / 2, z: z + d / 2 } };
+    this.colliders.push(col);
+    m.userData = { body, col };
+    return m;
+  }
+
+  #buildPoi(p) {
+    const g = new THREE.Group(), m = this.m, list = [];
+    const s = (...a) => list.push(this.solid(...a, g));
+    const dir = -Math.sign(p.x); // в сторону дороги
+    const pad = box(18, .03, 16, m.concrete, p.x, -.008, p.z); pad.castShadow = false; g.add(pad);
+    if (p.type === 'station') {
+      s(5, 3, 7, m.concrete, p.x - dir * 5, 1.5, p.z);
+      for (const z of [-4, 4]) s(.3, 3.6, .3, m.rust, p.x + dir * 4, 1.8, p.z + z);
+      g.add(box(8, .3, 10, m.red, p.x + dir * 3, 3.7, p.z));
+      for (const z of [-1.5, 1.5]) s(.6, 1.6, .45, m.red, p.x + dir * 4, .8, p.z + z);
+      s(.25, 7, .25, m.dark, p.x + dir * 7, 3.5, p.z + 7);
+      g.add(box(.3, 1.4, 2.6, m.yellow, p.x + dir * 7, 6.6, p.z + 7));
+    } else if (p.type === 'shed') {
+      s(8, 3.2, .25, m.corrugated, p.x, 1.6, p.z - 4);
+      s(8, 3.2, .25, m.corrugated, p.x, 1.6, p.z + 4);
+      s(.25, 3.2, 8, m.corrugated, p.x - dir * 4, 1.6, p.z);
+      g.add(box(8.6, .12, 8.6, m.rust, p.x, 3.3, p.z));
+    } else {
+      const r = rng(p.k + 99);
+      for (let i = 0; i < 9; i++) {
+        const h = .6 + r() * 3, along = i % 2 === 0;
+        s(along ? 2.6 : .5, h, along ? .5 : 2.6, m.concrete, p.x + (r() - .5) * 12, h / 2, p.z + (r() - .5) * 11);
+      }
+    }
+    this.scene.add(g);
+    this.pois.set(p.k, { group: g, list });
+  }
+
+  #removePoi(k) {
+    const { group, list } = this.pois.get(k);
+    for (const m of list) {
+      this.physics.removeBody(m.userData.body);
+      this.colliders.splice(this.colliders.indexOf(m.userData.col), 1);
+      this.solidMeshes.splice(this.solidMeshes.indexOf(m), 1);
+    }
+    this.scene.remove(group); this.pois.delete(k);
+  }
+
+  #buildChunk(cx, cz) {
+    const S = CFG.chunkSize, N = CFG.chunkSegments, group = new THREE.Group();
+    const geo = new THREE.PlaneGeometry(S, S, N, N); geo.rotateX(-Math.PI / 2);
+    const p = geo.attributes.position, uv = geo.attributes.uv, n = geo.attributes.normal;
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i) + (cx + .5) * S, z = p.getZ(i) + (cz + .5) * S;
+      p.setXYZ(i, x, heightAt(x, z) - .03, z);
+      const e = .8, v = new THREE.Vector3(heightAt(x - e, z) - heightAt(x + e, z), 2 * e, heightAt(x, z - e) - heightAt(x, z + e)).normalize();
+      n.setXYZ(i, v.x, v.y, v.z);
+      uv.setXY(i, x / 7, -z / 7);
+    }
+    const ground = new THREE.Mesh(geo, this.m.sand); ground.receiveShadow = true; group.add(ground);
+
+    const r = rng(Math.floor(hash(cx, cz) * 1e9)), dummy = new THREE.Object3D(), solids = [];
+    const scatter = (geoS, mat, count, scale, lift, radius) => {
+      const inst = new THREE.InstancedMesh(geoS, mat, count); let used = 0;
+      for (let i = 0; i < count; i++) {
+        const x = (cx + r()) * S, z = (cz + r()) * S, s = scale[0] + r() ** 2 * (scale[1] - scale[0]), rot = r() * 6.28;
+        if (Math.abs(x) < 9 || heightAt(x, z) < .05) continue;
+        dummy.position.set(x, heightAt(x, z) + lift * s, z); dummy.rotation.set(0, rot, 0); dummy.scale.setScalar(s); dummy.updateMatrix();
+        inst.setMatrixAt(used++, dummy.matrix);
+        if (s * radius > .2) solids.push({ x, z, y: dummy.position.y, r: s * radius });
+      }
+      inst.count = used; inst.castShadow = inst.receiveShadow = true;
+      inst.computeBoundingSphere(); group.add(inst);
+    };
+    scatter(this.cactusGeo, this.m.cactus, 7, [.6, 1.4], 0, .25);
+    scatter(this.rockGeo, this.m.rock, 16, [.15, 1.6], .3, .85);
+    this.scene.add(group);
+    return { group, solids };
+  }
+
+  #physicsChunk(cx, cz, solids) {
+    const n = PC / PE, data = [];
+    for (let i = 0; i <= n; i++) {
+      data.push([]);
+      for (let j = 0; j <= n; j++) data[i].push(heightAt(cx * PC + i * PE, (cz + 1) * PC - j * PE) - .02);
+    }
+    const ground = new CANNON.Body({ mass: 0, shape: new CANNON.Heightfield(data, { elementSize: PE }) });
+    ground.position.set(cx * PC, 0, (cz + 1) * PC);
+    ground.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
+    ground.userData = { ground: true };
+    const bodies = [ground];
+    for (const s of solids) {
+      if (Math.floor(s.x / PC) !== cx || Math.floor(s.z / PC) !== cz) continue;
+      bodies.push(new CANNON.Body({ mass: 0, shape: new CANNON.Sphere(s.r), position: new CANNON.Vec3(s.x, s.y, s.z) }));
+    }
+    bodies.forEach(b => this.physics.addBody(b));
+    return { bodies };
+  }
+
+  hasGround(x, z) { return this.pchunks.has(`${Math.floor(x / PC)},${Math.floor(z / PC)}`); }
+
+  update(focus, anchors) {
+    const S = CFG.chunkSize, R = CFG.viewChunks, fx = Math.floor(focus.x / S), fz = Math.floor(focus.z / S);
+    const want = new Set();
+    let built = 0;
+    for (let d = 0; d <= R; d++) for (let x = -d; x <= d; x++) for (let z = -d; z <= d; z++) {
+      if (Math.max(Math.abs(x), Math.abs(z)) !== d) continue;
+      const key = `${fx + x},${fz + z}`; want.add(key);
+      // ближние строим сразу, дальние по одному за кадр
+      if (!this.chunks.has(key) && (d <= 1 || built++ < 1)) this.chunks.set(key, this.#buildChunk(fx + x, fz + z));
+    }
+    for (const [key, c] of this.chunks) if (!want.has(key)) {
+      this.scene.remove(c.group);
+      c.group.children.forEach(o => o.isInstancedMesh ? o.dispose() : o.geometry.dispose());
+      this.chunks.delete(key);
+    }
+
+    const pw = new Set();
+    for (const a of anchors) for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) {
+      const cx = Math.floor(a.x / PC) + x, cz = Math.floor(a.z / PC) + z, key = `${cx},${cz}`;
+      pw.add(key);
+      if (!this.pchunks.has(key)) {
+        const vis = this.chunks.get(`${Math.floor(cx * PC / S)},${Math.floor(cz * PC / S)}`);
+        if (vis) this.pchunks.set(key, this.#physicsChunk(cx, cz, vis.solids));
+      }
+    }
+    for (const [key, c] of this.pchunks) if (!pw.has(key)) { c.bodies.forEach(b => this.physics.removeBody(b)); this.pchunks.delete(key); }
+
+    const k = Math.round(focus.z / CFG.poiSpacing);
+    for (let i = k - 1; i <= k + 1; i++) if (i !== 0 && !this.pois.has(i) && Math.abs(i * CFG.poiSpacing - focus.z) < 350) this.#buildPoi(poiAt(i));
+    for (const i of this.pois.keys()) if (Math.abs(i * CFG.poiSpacing - focus.z) > 420) this.#removePoi(i);
+
+    this.road.position.set(0, .015, Math.round(focus.z / 12) * 12);
+  }
+}

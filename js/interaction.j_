@@ -1,0 +1,110 @@
+// Наведение, подсветка, перенос, установка деталей и посадка в машину
+import * as THREE from 'three';
+import { CFG } from './config.js';
+import { accepts, PARTS } from './parts.js';
+
+export class Interaction {
+  constructor(camera, player, car, items, act) {
+    Object.assign(this, { camera, player, car, items, act });
+    this.ray = new THREE.Raycaster(); this.target = null; this.snap = null;
+    this.ghost = null; this.lit = [];
+    this.glow = new Map();
+    this.ghostMat = new THREE.MeshBasicMaterial({ color: 0x5dffb0, transparent: true, opacity: .4, depthWrite: false });
+  }
+
+  #highlight(obj) {
+    if (obj === this.litObj) return;
+    this.lit.forEach(([m, mat]) => m.material = mat); this.lit = []; this.litObj = obj;
+    obj?.traverse(m => {
+      if (!m.isMesh) return;
+      if (!this.glow.has(m.material)) { const g = m.material.clone(); g.emissive?.set(0xffa424); g.emissiveIntensity = .45; this.glow.set(m.material, g); }
+      this.lit.push([m, m.material]); m.material = this.glow.get(m.material);
+    });
+  }
+  #setGhost(slotId) {
+    if (this.ghostSlot === slotId) return;
+    this.ghost?.removeFromParent(); this.ghost = null; this.ghostSlot = slotId;
+    if (!slotId) return;
+    this.ghost = this.player.held.def.build(this.items.mats);
+    this.ghost.traverse(m => { if (m.isMesh) { m.material = this.ghostMat; m.castShadow = false; } });
+    this.car.anchors[slotId].holder.add(this.ghost);
+  }
+
+  update() {
+    const p = this.player, car = this.car;
+    this.target = null; this.snap = null;
+    if (p.driving) { this.#highlight(null); this.#setGhost(null); return; }
+    this.ray.setFromCamera({ x: 0, y: 0 }, this.camera);
+    const eye = p.pos.clone().add(new THREE.Vector3(0, 1.4, 0));
+
+    if (p.held) {
+      // ближайший к линии взгляда свободный подходящий слот
+      let best = .55;
+      for (const { slot, holder } of Object.values(car.anchors)) {
+        if (car.installed[slot.id] || !accepts(slot, p.held.type) || !car.accessible(slot)) continue;
+        const w = holder.getWorldPosition(new THREE.Vector3());
+        if (w.distanceTo(eye) > CFG.reach) continue;
+        const d = this.ray.ray.distanceToPoint(w);
+        if (d < best) { best = d; this.snap = slot.id; }
+      }
+    }
+    if (this.ghostType !== p.held?.type) { this.#setGhost(null); this.ghostType = p.held?.type; }
+    this.#setGhost(this.snap);
+
+    const roots = [car.group, ...[...this.items.loose].map(i => i.mesh)];
+    const hits = this.ray.intersectObjects(roots, true);
+    for (const h of hits) {
+      if (h.point.distanceTo(eye) > CFG.reach) continue;
+      let o = h.object, item = null, ghost = false;
+      while (o) { if (o === this.ghost) ghost = true; if (o.userData.item && !item) item = o.userData.item; o = o.parent; }
+      if (ghost) continue;
+      if (item) {
+        const slotId = Object.keys(car.installed).find(k => car.installed[k] === item);
+        this.target = { item, slotId };
+      } else this.target = { car: true };
+      break;
+    }
+    this.#highlight(this.target?.item?.mesh ?? null);
+  }
+
+  nearCar() { return this.player.pos.distanceTo(this.car.group.position) < 3.6; }
+
+  // кнопка «Взять / Поставить»
+  primaryLabel() {
+    const p = this.player, t = this.target;
+    if (p.driving) return null;
+    if (p.held) return this.snap ? 'Установить' : 'Положить';
+    if (!t?.item) return null;
+    if (t.slotId && !this.car.accessible(this.car.anchors[t.slotId].slot)) return null;
+    return t.slotId ? 'Снять' : 'Взять';
+  }
+  primary() {
+    const label = this.primaryLabel();
+    if (!label) return;
+    this.#highlight(null);
+    if (label === 'Установить') { this.act({ t: 'install', slot: this.snap }); this.#setGhost(null); }
+    else if (label === 'Положить') this.drop();
+    else if (this.target.slotId) this.act({ t: 'remove', slot: this.target.slotId });
+    else this.act({ t: 'take', item: this.target.item.id });
+  }
+  drop() { if (this.player.held) { this.#setGhost(null); this.act({ t: 'drop' }); } }
+
+  // кнопка действия: открыть, сесть, залить
+  actionLabel() {
+    const p = this.player, t = this.target;
+    if (p.driving) return 'Выйти';
+    if (p.held?.def.fluid) return this.nearCar() ? 'Залить (держать)' : null;
+    if (t?.slotId && this.car.anchors[t.slotId].slot.hinge) return this.car.open[t.slotId] ? 'Закрыть' : 'Открыть';
+    if (!p.held && this.nearCar()) return 'Сесть';
+    return null;
+  }
+  action() {
+    const label = this.actionLabel();
+    if (label === 'Выйти') this.act({ t: 'exit' });
+    else if (label === 'Открыть' || label === 'Закрыть') this.act({ t: 'toggle', slot: this.target.slotId });
+    else if (label === 'Сесть') {
+      const local = this.car.group.worldToLocal(this.player.pos.clone());
+      this.act({ t: 'sit', seat: local.x >= 0 ? 'driver' : 'passenger' });
+    }
+  }
+}

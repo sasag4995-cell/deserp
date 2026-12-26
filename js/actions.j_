@@ -1,0 +1,71 @@
+// Все изменения мира идут через команды. Локально их выполняет хост, гость отправляет по сети
+import * as THREE from 'three';
+import { accepts, PARTS } from './parts.js';
+import { CFG } from './config.js';
+
+export class Actions {
+  constructor({ scene, car, items, sky, players }) { Object.assign(this, { scene, car, items, sky, players }); }
+
+  #hold(who, item) { who.held = item; this.scene.add(item.mesh); }
+
+  // who — Player, выполняющий действие. Возвращает текст для него
+  run(who, c) {
+    const car = this.car, anchor = car.anchors[c.slot];
+    switch (c.t) {
+      case 'take': {
+        const item = this.items.all.get(c.item);
+        if (who.held || !item || !this.items.loose.has(item)) return;
+        this.items.take(item); this.#hold(who, item); return;
+      }
+      case 'remove': {
+        if (who.held || !anchor || !car.installed[c.slot] || !car.accessible(anchor.slot)) return;
+        if (!car.canRemove()) return 'Сначала остановите машину';
+        this.#hold(who, car.remove(c.slot)); return;
+      }
+      case 'install': {
+        const item = who.held;
+        if (!item || !anchor || car.installed[c.slot] || !accepts(anchor.slot, item.type) || !car.accessible(anchor.slot)) return;
+        who.held = null; car.install(c.slot, item);
+        return `Установлено: ${PARTS[item.type].name.toLowerCase()}`;
+      }
+      case 'drop': return void this.drop(who);
+      case 'toggle': if (car.installed[c.slot] && anchor?.slot.hinge) car.toggle(c.slot); return;
+      case 'sit': {
+        if (who.driving || who.held) return;
+        const taken = this.players().map(p => p.driving);
+        const seat = [c.seat, 'driver', 'passenger'].find(s => s && !taken.includes(s));
+        if (!seat) return 'Мест нет';
+        who.driving = seat;
+        return seat === 'driver' ? 'Вы за рулём. «Зажигание», чтобы завести' : 'Вы на месте пассажира';
+      }
+      case 'exit':
+        if (Math.abs(car.speed) > 3) return 'Слишком быстро, притормозите';
+        who.driving = null; return;
+      case 'ignition': if (who.driving === 'driver') car.toggleIgnition(); return;
+      case 'lights': if (who.driving === 'driver') car.lightsOn = !car.lightsOn; return;
+      case 'time': this.sky.hour = (this.sky.hour + 3) % 24; return;
+    }
+  }
+
+  drop(who) {
+    const item = who.held;
+    if (!item) return;
+    who.held = null;
+    const f = new THREE.Vector3(Math.sin(who.yaw), 0, Math.cos(who.yaw));
+    const pos = who.pos.clone().addScaledVector(f, .4 + Math.max(...item.def.size) / 2);
+    pos.y += 1.1;
+    item.body.quaternion.copy(item.mesh.quaternion);
+    this.items.release(item, pos, { x: f.x, y: 0, z: f.z });
+  }
+
+  pour(who, dt) {
+    if (who.held?.def.fluid && who.pos.distanceTo(this.car.group.position) < 3.6) return this.car.pour(who.held, dt);
+  }
+  carry(who) {
+    const it = who.held;
+    if (!it) return;
+    const d = .42 + it.def.size[2] / 2;
+    it.mesh.position.set(who.pos.x + Math.sin(who.yaw) * d, who.pos.y + 1.05, who.pos.z + Math.cos(who.yaw) * d);
+    it.mesh.rotation.set(0, who.yaw, 0);
+  }
+}

@@ -1,0 +1,52 @@
+// Предметы в мире: у каждого своё физическое тело. id нужен для будущей сети
+import * as CANNON from 'cannon-es';
+import { PARTS } from './parts.js';
+
+let nextId = 1;
+export class Item {
+  constructor(type, mats, id = nextId++) {
+    this.id = id; this.type = type; this.def = PARTS[type];
+    this.amount = this.def.amount ?? 0;
+    this.mesh = this.def.build(mats);
+    this.mesh.userData.item = this;
+    const [x, y, z] = this.def.size;
+    this.body = new CANNON.Body({ mass: this.def.mass, shape: new CANNON.Box(new CANNON.Vec3(x / 2, y / 2, z / 2)), angularDamping: .3, linearDamping: .05 });
+    this.body.sleepSpeedLimit = .2;
+  }
+}
+
+export class Items {
+  constructor(scene, physics, mats) { this.scene = scene; this.physics = physics; this.mats = mats; this.loose = new Set(); this.all = new Map(); }
+
+  spawn(type, x, y, z, yaw = 0, roll = 0) {
+    const item = new Item(type, this.mats);
+    this.all.set(item.id, item);
+    this.release(item, { x, y, z });
+    item.body.quaternion.setFromEuler(0, yaw, roll, 'YXZ');
+    item.body.sleep();
+    this.sync(item);
+    return item;
+  }
+  release(item, pos, vel) {
+    const b = item.body;
+    b.position.set(pos.x, pos.y, pos.z);
+    b.velocity.set(vel?.x ?? 0, vel?.y ?? 0, vel?.z ?? 0); b.angularVelocity.setZero();
+    this.physics.addBody(b); b.wakeUp();
+    this.scene.add(item.mesh);
+    this.loose.add(item);
+    this.sync(item);
+  }
+  take(item) {
+    this.physics.removeBody(item.body);
+    item.mesh.removeFromParent();
+    this.loose.delete(item);
+  }
+  sync(item) { item.mesh.position.copy(item.body.position); item.mesh.quaternion.copy(item.body.quaternion); }
+  update(world) {
+    for (const it of this.loose) {
+      // далеко от игрока земли нет: замораживаем, чтобы предмет не провалился
+      if (!world.hasGround(it.body.position.x, it.body.position.z)) it.body.sleep();
+      this.sync(it);
+    }
+  }
+}

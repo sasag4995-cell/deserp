@@ -1,0 +1,36 @@
+// Помощники для детальных моделей
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { mesh } from './materials.js';
+
+const at = (m, rx = 0, ry = 0, rz = 0) => { m.rotation.set(rx, ry, rz); return m; };
+export const rbox = (w, h, d, mat, x, y, z, r = .025) =>
+  mesh(new RoundedBoxGeometry(w, h, d, 2, Math.min(r, w / 2.01, h / 2.01, d / 2.01)), mat, x, y, z);
+export const tube = (points, r, mat, seg = 20) =>
+  mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points.map(p => new THREE.Vector3(...p))), seg, r, 7), mat);
+export const torus = (R, r, mat, x, y, z, rx, ry, rz, arc = Math.PI * 2) =>
+  at(mesh(new THREE.TorusGeometry(R, r, 8, 28, arc), mat, x, y, z), rx, ry, rz);
+export const rot = at;
+
+// Склеивает меши с одним материалом: много деталей, но мало вызовов отрисовки
+export function bake(group) {
+  group.updateMatrixWorld(true);
+  const inverse = group.matrixWorld.clone().invert(), byMat = new Map();
+  group.traverse(o => {
+    if (!o.isMesh) return;
+    const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+    g.applyMatrix4(inverse.clone().multiply(o.matrixWorld));
+    for (const name of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(name)) g.deleteAttribute(name);
+    g.clearGroups();
+    if (!byMat.has(o.material)) byMat.set(o.material, []);
+    byMat.get(o.material).push(g);
+  });
+  const out = new THREE.Group();
+  for (const [mat, list] of byMat) {
+    const m = mesh(mergeGeometries(list), mat);
+    if (mat.transparent) m.castShadow = false;
+    out.add(m);
+  }
+  return out;
+}

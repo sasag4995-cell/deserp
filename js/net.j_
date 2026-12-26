@@ -1,0 +1,152 @@
+// Кооператив через PeerJS. Хост считает физику и рассылает мир, гость шлёт команды
+import * as THREE from 'three';
+import { Item } from './items.js';
+
+const PEERJS = 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js';
+export const roomFromUrl = () => new URLSearchParams(location.search).get('room');
+// страницы claude.ai не пропускают соединения между игроками
+export const netBlocked = /claude(usercontent)?\.(ai|com)$/.test(location.hostname);
+
+async function loadPeer() {
+  if (window.Peer) return window.Peer;
+  await new Promise((ok, fail) => {
+    const s = document.createElement('script'); s.src = PEERJS; s.onload = ok;
+    s.onerror = () => fail(new Error('Не загрузилась библиотека PeerJS'));
+    document.head.append(s);
+  });
+  return window.Peer;
+}
+function open(Peer, id) {
+  return new Promise((ok, fail) => {
+    const opts = window.PEER_OPTIONS ?? {}; // свой сигнальный сервер, если нужен
+    const peer = id ? new Peer(id, opts) : new Peer(opts);
+    const timer = setTimeout(() => fail(new Error('Сервер комнат не отвечает')), 15000);
+    peer.on('open', () => { clearTimeout(timer); ok(peer); });
+    peer.on('error', e => { clearTimeout(timer); fail(e); });
+  });
+}
+
+export async function hostRoom({ onJoin, onData, onLeave }) {
+  const Peer = await loadPeer();
+  const id = 'desert-' + Math.random().toString(36).slice(2, 8);
+  const peer = await open(Peer, id), conns = new Map(), seen = new Map();
+  setInterval(() => { // гость молчит полминуты: считаем, что вышел
+    if (document.hidden) return;
+    for (const [pid, c] of conns) if (Date.now() - seen.get(pid) > 30000) { conns.delete(pid); c.close(); onLeave(pid); }
+  }, 5000);
+  document.addEventListener('visibilitychange', () => seen.forEach((_, k) => seen.set(k, Date.now())));
+  peer.on('connection', c => {
+    c.on('open', () => {
+      if (conns.size >= 1) { c.send({ t: 'full' }); return void setTimeout(() => c.close(), 500); }
+      conns.set(c.peer, c); seen.set(c.peer, Date.now()); onJoin(c.peer);
+    });
+    const bye = () => { if (conns.delete(c.peer)) onLeave(c.peer); };
+    c.on('data', d => { seen.set(c.peer, Date.now()); if (d?.t === 'bye') bye(); else if (conns.has(c.peer)) onData(c.peer, d); });
+    c.on('close', bye); c.on('error', bye);
+    c.on('iceStateChanged', s => (s === 'failed' || s === 'closed') && bye());
+  });
+  peer.on('disconnected', () => peer.destroyed || peer.reconnect());
+  const url = new URL(location.href); url.search = '?room=' + id;
+  return {
+    link: url.href, conns,
+    send: (pid, d) => conns.get(pid)?.send(d),
+    broadcast: d => conns.forEach(c => c.send(d)),
+  };
+}
+
+export async function joinRoom(room, { onData, onClose }) {
+  const Peer = await loadPeer();
+  const peer = await open(Peer);
+  const c = peer.connect(room, { reliable: true });
+  await new Promise((ok, fail) => {
+    const timer = setTimeout(() => fail(new Error('Хост не отвечает. Его игра должна быть открыта на экране')), 20000);
+    c.on('open', () => { clearTimeout(timer); ok(); });
+    peer.on('error', e => { clearTimeout(timer); fail(e); });
+  });
+  c.on('data', onData); c.on('close', onClose);
+  c.on('iceStateChanged', s => (s === 'failed' || s === 'closed') && onClose());
+  addEventListener('pagehide', () => { if (c.open) c.send({ t: 'bye' }); peer.destroy(); });
+  return { id: peer.id, send: d => c.open && c.send(d) };
+}
+
+const r = v => Math.round(v * 1000) / 1000;
+const arr = v => [r(v.x), r(v.y), r(v.z)];
+
+// players: Map pid -> Player
+export function snapshot({ car, items, sky, players }) {
+  const where = new Map();
+  for (const [slot, it] of Object.entries(car.installed)) where.set(it.id, { s: slot });
+  for (const [pid, p] of players) if (p.held) where.set(p.held.id, { h: pid });
+  const q = car.body.quaternion;
+  return {
+    t: 'world', hour: sky.hour,
+    car: {
+      p: arr(car.body.position), q: [r(q.x), r(q.y), r(q.z), r(q.w)], speed: r(car.speed), steer: r(car.steer), wy: car.wheelY.map(r),
+      open: car.open, fuel: car.fuel, oil: car.oil, coolant: car.coolant, temp: car.temp, running: car.running, lights: !!car.lightsOn,
+    },
+    items: [...items.all.values()].map(it => [it.id, it.type, r(it.amount), where.get(it.id) ?? [...arr(it.mesh.position), ...it.mesh.quaternion.toArray().map(r)]]),
+    players: [...players].map(([id, p]) => ({ id, pos: arr(p.pos), yaw: r(p.yaw), moving: p.moving, driving: p.driving })),
+  };
+}
+
+// Гость: переносит состояние хоста в свою сцену
+export function applyWorld(s, { car, items, sky, scene, players, ensurePlayer, selfId }) {
+  sky.hour = s.hour;
+  const c = s.car;
+  car.target = { p: new THREE.Vector3(...c.p), q: new THREE.Quaternion(...c.q) };
+  Object.assign(car, { speed: c.speed, steer: c.steer, wheelY: c.wy, fuel: c.fuel, oil: c.oil, coolant: c.coolant, temp: c.temp, running: c.running, lightsOn: c.lights });
+
+  for (const p of players.values()) p.held = null;
+  const ids = new Set(s.players.map(p => p.id));
+  for (const data of s.players) {
+    const p = ensurePlayer(data.id);
+    if (data.id === selfId) {
+      if (p.driving && !data.driving) { // вышел из машины: встаём рядом
+        p.pos.copy(car.group.localToWorld(new THREE.Vector3(p.driving === 'driver' ? 1.6 : -1.6, 0, -.1))); p.vy = 0;
+      }
+    } else {
+      if (!p.target) p.pos.fromArray(data.pos);
+      p.target = new THREE.Vector3(...data.pos); p.yaw = data.yaw; p.moving = data.moving;
+    }
+    p.driving = data.driving;
+  }
+  for (const id of players.keys()) if (!ids.has(id) && id !== selfId) { players.get(id).group.removeFromParent(); players.delete(id); }
+
+  const slots = {};
+  for (const [id, type, amount, w] of s.items) {
+    let it = items.all.get(id);
+    if (!it) { it = new Item(type, items.mats, id); items.all.set(id, it); }
+    it.amount = amount;
+    const key = Array.isArray(w) ? 'loose' : w.s ?? 'held';
+    if (w.s) slots[w.s] = it;
+    if (w.h) players.get(w.h).held = it;
+    if (it.where !== key) {
+      it.where = key;
+      if (w.s) { it.mesh.position.set(0, 0, 0); it.mesh.quaternion.identity(); car.anchors[w.s].holder.add(it.mesh); items.loose.delete(it); }
+      else {
+        scene.add(it.mesh);
+        if (key === 'loose') { items.loose.add(it); it.mesh.position.fromArray(w); it.mesh.quaternion.fromArray(w, 3); }
+        else items.loose.delete(it);
+      }
+    }
+    if (key === 'loose') it.target = w;
+  }
+  car.installed = slots;
+  for (const slot of Object.keys(car.anchors)) if (!!car.open[slot] !== !!c.open[slot]) car.setOpen(slot, !!c.open[slot]);
+}
+
+export function smoothWorld(dt, { car, items, players, selfId }) {
+  const k = Math.min(1, dt * 14);
+  if (car.target) {
+    car.body.position.x += (car.target.p.x - car.body.position.x) * k;
+    car.body.position.y += (car.target.p.y - car.body.position.y) * k;
+    car.body.position.z += (car.target.p.z - car.body.position.z) * k;
+    const q = new THREE.Quaternion().copy(car.body.quaternion).slerp(car.target.q, k);
+    car.body.quaternion.set(q.x, q.y, q.z, q.w);
+  }
+  const v = new THREE.Vector3(), q = new THREE.Quaternion();
+  for (const it of items.loose) if (it.target) {
+    it.mesh.position.lerp(v.fromArray(it.target), k); it.mesh.quaternion.slerp(q.fromArray(it.target, 3), k);
+  }
+  for (const [id, p] of players) if (id !== selfId && p.target) p.pos.lerp(p.target, k);
+}

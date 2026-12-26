@@ -1,0 +1,190 @@
+// Каталог деталей и слотов. Новая деталь = запись в PARTS + слот в SLOTS
+import * as THREE from 'three';
+import { box, cyl, mesh } from './materials.js';
+import { CFG } from './config.js';
+import { rbox, tube, torus, rot, bake } from './geo.js';
+
+const HPI = Math.PI / 2;
+
+function wheel(m) {
+  const R = CFG.wheelRadius, g = new THREE.Group();
+  const v = (x, y) => new THREE.Vector2(x, y);
+  // профиль шины вращается вокруг оси колеса
+  const tyre = mesh(new THREE.LatheGeometry([v(.25, -.11), v(.3, -.135), v(.36, -.125), v(R - .008, -.09), v(R - .008, .09), v(.36, .125), v(.3, .135), v(.25, .11)], 36), m.rubber);
+  tyre.rotation.z = HPI; g.add(tyre);
+  for (let i = 0; i < 26; i++) { // протектор
+    const a = i / 26 * Math.PI * 2;
+    for (const s of [-1, 1]) g.add(rot(box(.085, .022, .055, m.rubber, s * .05, Math.cos(a) * R, Math.sin(a) * R), a + s * .06, s * .25, 0));
+  }
+  g.add(rot(cyl(.26, .2, m.dark, 0, 0, 0, 28), 0, 0, HPI));
+  for (const s of [-1, 1]) {
+    g.add(torus(.245, .016, m.steel, s * .11, 0, 0, 0, HPI, 0), rot(cyl(.085, .05, m.steel, s * .12, 0, 0, 20), 0, 0, HPI), rot(cyl(.045, .04, m.red, s * .15, 0, 0, 12), 0, 0, HPI));
+    for (let i = 0; i < 5; i++) {
+      const a = i / 5 * Math.PI * 2;
+      g.add(rot(rbox(.03, .17, .07, m.steel, s * .11, Math.cos(a) * .16, Math.sin(a) * .16), a, 0, 0));
+      g.add(rot(cyl(.014, .03, m.dark, s * .15, Math.cos(a + .6) * .065, Math.sin(a + .6) * .065, 6), 0, 0, HPI));
+    }
+  }
+  return bake(g);
+}
+
+function engine(m, v8) {
+  const g = new THREE.Group(), w = v8 ? .5 : .36;
+  g.add(rbox(w, .3, .66, m.dark, 0, -.03, 0, .05), rbox(w - .12, .13, .56, m.steel, 0, -.24, -.02, .04));
+  for (const s of v8 ? [-1, 1] : [0]) {
+    const head = new THREE.Group(); head.position.set(s * .17, .15, 0); head.rotation.z = -s * .55;
+    head.add(rbox(.2, .12, .64, m.steel, 0, 0, 0), rbox(.16, .09, .6, v8 ? m.red : m.rust, 0, .1, 0, .04));
+    for (let i = 0; i < 6; i++) head.add(box(.13, .012, .02, m.steel, 0, .15, -.22 + i * .088));
+    head.add(cyl(.03, .04, m.yellow, 0, .16, .24, 10));
+    g.add(head);
+  }
+  for (const s of [-1, 1]) for (let i = 0; i < 4; i++) { // выпускной коллектор и провода
+    const z = -.21 + i * .14, x = s * w / 2;
+    if (v8 || s < 0) g.add(tube([[x, .06, z], [x + s * .11, .03, z], [x + s * .13, -.14, z - .08], [x + s * .1, -.2, -.3]], .028, m.rust, 10));
+    if (v8 || s > 0) g.add(tube([[s * .1, .25, -.02 + i * .03], [s * (w / 2 + .08), .2, z], [x * .92, .12, z]], .009, m.rubber, 10));
+  }
+  g.add(cyl(v8 ? .19 : .13, .075, m.dark, 0, .27, -.03, 24), cyl(v8 ? .2 : .14, .018, m.steel, 0, .31, -.03, 24), cyl(.025, .04, m.steel, 0, .33, -.03, 6));
+  for (const [r, x, y] of [[.11, 0, -.12], [.065, .15, .07], [.055, -.15, .04]]) g.add(rot(cyl(r, .05, m.steel, x, y, .37, 20), HPI), rot(cyl(r * .35, .07, m.dark, x, y, .38, 10), HPI));
+  g.add(tube([[0, -.23, .37], [.2, .02, .37], [.15, .14, .37], [-.15, .1, .37], [-.2, .03, .37], [0, -.23, .37]], .012, m.rubber, 40));
+  for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2; g.add(rot(box(.05, .12, .008, m.steel, .15 + Math.sin(a) * .07, .07 + Math.cos(a) * .07, .42), 0, .35, -a)); }
+  return bake(g);
+}
+
+function radiator(m) {
+  const g = new THREE.Group();
+  g.add(box(.7, .4, .05, m.dark), rbox(.78, .08, .11, m.steel, 0, .23, 0), rbox(.78, .08, .11, m.steel, 0, -.23, 0));
+  for (let i = 0; i < 30; i++) g.add(box(.006, .39, .075, m.steel, -.34 + i * .0235, 0, 0));
+  for (const x of [-.37, .37]) g.add(rbox(.05, .48, .1, m.dark, x, 0, 0));
+  g.add(cyl(.045, .05, m.yellow, .24, .29, 0), tube([[-.24, .25, .03], [-.28, .28, -.08], [-.3, .15, -.1]], .035, m.rubber), tube([[.24, -.25, .03], [.3, -.24, -.09], [.33, -.1, -.1]], .035, m.rubber));
+  return bake(g);
+}
+
+function battery(m) {
+  const g = new THREE.Group();
+  g.add(rbox(.34, .2, .2, m.dark, 0, -.01, 0), rbox(.35, .04, .21, m.rubber, 0, .1, 0), box(.25, .09, .005, m.yellow, 0, -.01, .102), box(.11, .025, .006, m.red, -.03, -.01, .104));
+  for (let i = 0; i < 6; i++) g.add(cyl(.018, .015, m.steel, -.1 + i * .04, .125, -.04, 8));
+  for (const [x, mat] of [[-.11, m.red], [.11, m.rubber]]) g.add(cyl(.024, .05, m.steel, x, .14, .04, 10), rbox(.06, .025, .045, mat, x, .16, .04), tube([[x, .16, .04], [x * 1.4, .18, -.02], [x * 1.5, .06, -.11]], .014, mat));
+  return bake(g);
+}
+
+function tank(m) {
+  const g = new THREE.Group();
+  g.add(rbox(.9, .26, .48, m.rust, 0, 0, 0, .1), box(.92, .012, .5, m.dark));
+  for (const x of [-.26, .26]) g.add(rbox(.06, .28, .5, m.steel, x, 0, 0, .09));
+  g.add(tube([[.33, .1, 0], [.36, .18, -.04], [.42, .19, -.08]], .035, m.dark), cyl(.05, .04, m.red, .42, .2, -.08), cyl(.02, .05, m.steel, -.1, .14, .1, 8));
+  return bake(g);
+}
+
+function steering(m) {
+  const g = new THREE.Group();
+  g.add(torus(.19, .024, m.leather, 0, 0, 0), rot(cyl(.055, .06, m.dark), HPI), rot(cyl(.03, .02, m.red, 0, 0, -.035), HPI));
+  for (const a of [Math.PI / 2, Math.PI * 7 / 6, Math.PI * 11 / 6]) g.add(rot(rbox(.035, .18, .018, m.steel, Math.cos(a) * .095, Math.sin(a) * .095, 0), 0, 0, a - HPI));
+  g.add(rot(cyl(.027, .35, m.steel, 0, 0, .18), HPI));
+  return bake(g);
+}
+
+function seat(m) {
+  const g = new THREE.Group(), back = new THREE.Group();
+  g.add(rbox(.54, .09, .54, m.dark, 0, -.05, 0), rbox(.34, .09, .46, m.leather, 0, .03, .03, .04));
+  for (const x of [-.22, .22]) g.add(rbox(.11, .12, .52, m.leather, x, .04, 0, .05), box(.04, .07, .5, m.steel, x * .8, -.12, 0));
+  back.position.set(0, .05, -.22); back.rotation.x = -.14;
+  back.add(rbox(.34, .56, .1, m.leather, 0, .29, -.02, .045));
+  for (const x of [-.22, .22]) back.add(rbox(.11, .6, .14, m.leather, x, .3, 0, .06));
+  for (let i = -2; i <= 2; i++) back.add(box(.006, .48, .008, m.dark, i * .062, .29, .032));
+  for (const x of [-.07, .07]) back.add(cyl(.012, .1, m.steel, x, .62, -.02, 8));
+  back.add(rbox(.26, .15, .1, m.leather, 0, .72, -.02, .045));
+  g.add(back);
+  return bake(g);
+}
+
+function door(m, s) { // s: внешняя сторона по X
+  const g = new THREE.Group();
+  g.add(rbox(.075, .54, 1.14, m.paint, 0, -.005, 0, .035), rbox(.02, .34, .86, m.paint, s * .035, -.02, 0, .01));
+  g.add(box(.02, .38, .98, m.glass, 0, .47, -.02), rbox(.06, .055, 1.1, m.paint, 0, .7, -.03), rbox(.06, .46, .055, m.paint, 0, .48, .52), rbox(.06, .46, .055, m.paint, 0, .48, -.54));
+  g.add(box(.02, .03, 1.12, m.steel, s * .045, .25, 0), rbox(.035, .035, .16, m.steel, s * .06, .15, -.37));
+  g.add(tube([[s * .04, .26, .45], [s * .13, .31, .46], [s * .17, .36, .46]], .012, m.dark), rbox(.05, .13, .09, m.paint, s * .18, .39, .46), box(.008, .1, .07, m.steel, s * .18, .39, .41));
+  g.add(rbox(.03, .09, .5, m.dark, -s * .045, .05, 0), rot(cyl(.02, .09, m.steel, -s * .07, .12, -.2, 8), 0, 0, HPI));
+  return bake(g);
+}
+
+function hood(m) {
+  const g = new THREE.Group();
+  g.add(rbox(1.6, .055, 1.15, m.paint, 0, 0, 0, .025), rbox(.62, .04, .98, m.paint, 0, .035, 0, .02));
+  for (const x of [-.55, .55]) g.add(rbox(.07, .03, 1.02, m.paint, x, .032, 0, .015));
+  for (let i = 0; i < 5; i++) g.add(box(.26, .012, .022, m.dark, 0, .058, -.22 + i * .065));
+  g.add(rbox(.1, .03, .05, m.steel, 0, .045, .53));
+  return bake(g);
+}
+function trunk(m) {
+  const g = new THREE.Group();
+  g.add(rbox(1.6, .06, .85, m.paint, 0, 0, 0, .028), rbox(1.3, .025, .55, m.paint, 0, .035, .03, .012), rbox(.25, .035, .05, m.steel, 0, .06, -.34));
+  for (const x of [-.6, .6]) g.add(rot(cyl(.025, .2, m.dark, x, .02, .42, 8), 0, 0, HPI));
+  return bake(g);
+}
+function bumper(m) {
+  const g = new THREE.Group();
+  g.add(rbox(1.72, .14, .12, m.steel, 0, 0, 0, .055), box(1.7, .025, .13, m.dark));
+  for (const s of [-1, 1]) g.add(rbox(.16, .14, .2, m.steel, s * .9, 0, -.05, .06), rbox(.09, .22, .16, m.dark, s * .55, 0, .01, .03), torus(.045, .014, m.red, s * .36, -.08, .06, 0, HPI, 0));
+  return bake(g);
+}
+function headlight(m) {
+  const g = new THREE.Group();
+  g.add(rot(cyl(.11, .12, m.steel, 0, 0, -.02, 24, .13), -HPI), torus(.118, .018, m.steel, 0, 0, .045), rot(cyl(.103, .02, m.lamp, 0, 0, .045, 24), HPI));
+  g.add(box(.005, .19, .006, m.steel, 0, 0, .058), box(.19, .005, .006, m.steel, 0, 0, .058));
+  return bake(g);
+}
+const canister = color => m => {
+  const g = new THREE.Group(), body = m[color];
+  g.add(rbox(.2, .4, .34, body, 0, -.02, 0, .045));
+  for (const s of [-1, 1]) for (const a of [-.68, .68]) g.add(rot(rbox(.012, .42, .035, body, s * .102, -.03, 0, .006), a, 0, 0));
+  for (const x of [-.055, 0, .055]) g.add(tube([[x, .16, -.14], [x, .245, -.11], [x, .245, .02], [x, .17, .05]], .014, body, 12));
+  g.add(cyl(.038, .07, m.steel, 0, .21, .11, 12), cyl(.046, .025, m.dark, 0, .25, .11, 12), box(.006, .09, .12, m.steel, .112, -.02, 0));
+  return bake(g);
+};
+
+// size: габариты физического тела [x,y,z]
+export const PARTS = {
+  wheel:     { name: 'Колесо', mass: 22, size: [.24, .8, .8], build: wheel },
+  engine:    { name: 'Двигатель R4', mass: 130, size: [.75, .7, .85], power: 2600, burn: 1, type: 'engine', build: m => engine(m, false) },
+  v8:        { name: 'Двигатель V8', mass: 210, size: [.95, .75, .85], power: 5200, burn: 2, type: 'engine', build: m => engine(m, true) },
+  radiator:  { name: 'Радиатор', mass: 12, size: [.8, .5, .12], build: radiator },
+  battery:   { name: 'Аккумулятор', mass: 18, size: [.34, .26, .2], build: battery },
+  tank:      { name: 'Бензобак', mass: 20, size: [.9, .28, .5], build: tank },
+  steering:  { name: 'Руль', mass: 4, size: [.42, .42, .2], build: steering },
+  seat:      { name: 'Сиденье', mass: 15, size: [.55, .5, .6], build: seat },
+  doorL:     { name: 'Левая дверь', mass: 25, size: [.1, .8, 1.15], build: m => door(m, 1) },
+  doorR:     { name: 'Правая дверь', mass: 25, size: [.1, .8, 1.15], build: m => door(m, -1) },
+  hood:      { name: 'Капот', mass: 20, size: [1.6, .08, 1.15], build: hood },
+  trunk:     { name: 'Крышка багажника', mass: 16, size: [1.6, .08, .85], build: trunk },
+  bumper:    { name: 'Бампер', mass: 14, size: [1.9, .18, .18], build: bumper },
+  headlight: { name: 'Фара', mass: 2, size: [.26, .26, .14], build: headlight },
+  fuelCan:   { name: 'Канистра бензина', mass: 16, size: [.22, .5, .34], fluid: 'fuel', amount: 20, build: canister('red') },
+  oilCan:    { name: 'Канистра масла', mass: 5, size: [.22, .5, .34], fluid: 'oil', amount: 4, build: canister('yellow') },
+  coolCan:   { name: 'Антифриз', mass: 7, size: [.22, .5, .34], fluid: 'coolant', amount: 6, build: canister('blue') },
+};
+
+// Слоты на раме. +Z — нос машины, +X — левый борт (водительский)
+export const SLOTS = [
+  ...[['wheelFL', .98, 1.35], ['wheelFR', -.98, 1.35], ['wheelRL', .98, -1.35], ['wheelRR', -.98, -1.35]]
+    .map(([id, x, z]) => ({ id, accepts: ['wheel'], pos: [x, -.15, z] })),
+  { id: 'engine', accepts: ['engine', 'v8'], pos: [0, .38, 1.38], under: 'hood' },
+  { id: 'radiator', accepts: ['radiator'], pos: [0, .34, 1.95], under: 'hood' },
+  { id: 'battery', accepts: ['battery'], pos: [.6, .36, .95], under: 'hood' },
+  { id: 'tank', accepts: ['tank'], pos: [0, -.08, -1.82] },
+  { id: 'steering', accepts: ['steering'], pos: [.42, .72, .42], rot: [-.35, 0, 0] },
+  { id: 'seatL', accepts: ['seat'], pos: [.42, .2, -.15] },
+  { id: 'seatR', accepts: ['seat'], pos: [-.42, .2, -.15] },
+  { id: 'doorL', accepts: ['doorL'], pos: [.9, .36, .05], hinge: { offset: [0, 0, .575], axis: 'y', angle: -1.15 } },
+  { id: 'doorR', accepts: ['doorR'], pos: [-.9, .36, .05], hinge: { offset: [0, 0, .575], axis: 'y', angle: 1.15 } },
+  { id: 'hood', accepts: ['hood'], pos: [0, .73, 1.43], hinge: { offset: [0, 0, -.575], axis: 'x', angle: -1.15 } },
+  { id: 'trunk', accepts: ['trunk'], pos: [0, .73, -1.6], hinge: { offset: [0, 0, .425], axis: 'x', angle: 1.15 } },
+  { id: 'bumperF', accepts: ['bumper'], pos: [0, .05, 2.22] },
+  { id: 'bumperR', accepts: ['bumper'], pos: [0, .05, -2.22] },
+  { id: 'lightL', accepts: ['headlight'], pos: [.63, .42, 2.14] },
+  { id: 'lightR', accepts: ['headlight'], pos: [-.63, .42, 2.14] },
+  { id: 'cargo1', accepts: 'cargo', pos: [.42, .42, -1.55], under: 'trunk' },
+  { id: 'cargo2', accepts: 'cargo', pos: [-.42, .42, -1.55], under: 'trunk' },
+];
+export const accepts = (slot, id) => slot.accepts === 'cargo'
+  ? !['wheel', 'hood', 'trunk', 'bumper', 'doorL', 'doorR', 'engine', 'v8', 'seat'].includes(id)
+  : slot.accepts.includes(id);

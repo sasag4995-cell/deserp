@@ -1,0 +1,76 @@
+// Небо, солнце, звёзды и смена дня и ночи
+import * as THREE from 'three';
+import { CFG } from './config.js';
+
+export class Sky {
+  constructor(scene, renderer) {
+    this.scene = scene;
+    this.hour = CFG.startHour;
+    this.uniforms = { top: { value: new THREE.Color() }, horizon: { value: new THREE.Color() }, sunDir: { value: new THREE.Vector3() }, night: { value: 0 } };
+    this.dome = new THREE.Mesh(new THREE.SphereGeometry(400, 32, 20), new THREE.ShaderMaterial({
+      uniforms: this.uniforms, side: THREE.BackSide, depthWrite: false, fog: false,
+      vertexShader: 'varying vec3 d; void main(){ d = position; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+      fragmentShader: `
+        uniform vec3 top, horizon, sunDir; uniform float night; varying vec3 d;
+        float h(vec3 p){ return fract(sin(dot(p, vec3(12.9,78.2,37.7)))*43758.5); }
+        void main(){
+          vec3 n = normalize(d);
+          vec3 c = mix(horizon, top, pow(clamp(n.y,0.,1.), .55));
+          float s = max(dot(n, sunDir), 0.);
+          c += vec3(1.,.85,.6) * (smoothstep(.9994,.9997,s)*3. + pow(s,300.)*.5 + pow(s,8.)*.18) * (1.-night);
+          float m = max(dot(n, -sunDir), 0.);
+          c += vec3(.8,.85,1.) * smoothstep(.99955,.9997,m) * night;
+          vec3 cell = floor(n*260.);
+          c += vec3(step(.9975, h(cell))) * h(cell+1.) * night * smoothstep(.02,.2,n.y);
+          gl_FragColor = vec4(c,1.);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+    }));
+    this.dome.frustumCulled = false;
+    scene.add(this.dome);
+
+    this.sun = new THREE.DirectionalLight(0xffffff, 3);
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    Object.assign(this.sun.shadow.camera, { left: -30, right: 30, top: 30, bottom: -30, near: 1, far: 160 });
+    this.sun.shadow.bias = -.0003; this.sun.shadow.normalBias = .04; this.sun.shadow.radius = 4;
+    this.hemi = new THREE.HemisphereLight(0xbfd8ff, 0x9a6b40, 1);
+    scene.add(this.sun, this.sun.target, this.hemi);
+    scene.fog = new THREE.Fog(0xdcb98c, 60, 260);
+
+    // окружение для отражений на металле и стекле
+    const env = new THREE.Scene();
+    env.add(new THREE.Mesh(new THREE.SphereGeometry(10, 16, 12), new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      vertexShader: 'varying vec3 d; void main(){ d=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+      fragmentShader: 'varying vec3 d; void main(){ float y=normalize(d).y; vec3 c = y>0. ? mix(vec3(.9,.75,.55), vec3(.3,.5,.85), y) : mix(vec3(.9,.75,.55), vec3(.3,.18,.09), -y); gl_FragColor=vec4(c,1.); }',
+    })));
+    scene.environment = new THREE.PMREMGenerator(renderer).fromScene(env).texture;
+    this.update(0, new THREE.Vector3());
+  }
+
+  get night() { return this.uniforms.night.value; }
+
+  update(dt, focus) {
+    this.hour = (this.hour + dt * 24 / CFG.dayLength) % 24;
+    const a = (this.hour - 6) / 24 * Math.PI * 2;
+    const dir = new THREE.Vector3(Math.cos(a), Math.sin(a), .35).normalize();
+    const day = THREE.MathUtils.smoothstep(dir.y, -.12, .2);
+    const dusk = 1 - THREE.MathUtils.smoothstep(Math.abs(dir.y), .02, .42);
+    const u = this.uniforms;
+    u.sunDir.value.copy(dir); u.night.value = 1 - day;
+    u.top.value.set(0x050914).lerp(new THREE.Color(0x3f7fd0), day);
+    u.horizon.value.set(0x141a2c).lerp(new THREE.Color(0xe3c49a), day).lerp(new THREE.Color(0xf0793a), dusk * .75);
+    this.scene.fog.color.copy(u.horizon.value);
+    const light = dir.y > 0 ? dir : dir.clone().negate(); // ночью светит луна
+    this.sun.position.copy(focus).addScaledVector(light, 70);
+    this.sun.target.position.copy(focus);
+    this.sun.color.set(0xfff1da).lerp(new THREE.Color(0xff9d55), dusk);
+    if (dir.y <= 0) this.sun.color.set(0x8fa8e0);
+    this.sun.intensity = dir.y > 0 ? .4 + 2.8 * day : .45;
+    this.hemi.intensity = .3 + .8 * day;
+    this.scene.environmentIntensity = .12 + .7 * day;
+    this.dome.position.copy(focus);
+  }
+}

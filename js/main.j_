@@ -1,0 +1,273 @@
+// Точка входа: сцена, игровой цикл, камера, интерфейс
+import * as THREE from 'three';
+import * as CANNON from 'cannon-es';
+import { createMaterials } from './materials.js';
+import { Sky } from './sky.js';
+import { World, heightAt } from './world.js';
+import { Items } from './items.js';
+import { Car } from './car.js';
+import { Player } from './player.js';
+import { Interaction } from './interaction.js';
+import { Input } from './input.js';
+import { Dust, EngineSound } from './fx.js';
+import { populateGarage, populatePoi } from './scenario.js';
+import { poiAt } from './world.js';
+import { Actions } from './actions.js';
+import { hostRoom, joinRoom, roomFromUrl, netBlocked, snapshot, applyWorld, smoothWorld } from './net.js';
+import { GARAGE, CFG } from './config.js';
+
+const $ = id => document.getElementById(id);
+const touch = matchMedia('(pointer: coarse)').matches;
+document.body.classList.toggle('touch', touch);
+
+const renderer = new THREE.WebGLRenderer({ canvas: $('game'), antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, touch ? 1.5 : 2));
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(70, 1, .08, 600);
+const resize = () => { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); };
+addEventListener('resize', resize); resize();
+
+const physics = new CANNON.World({ gravity: new CANNON.Vec3(0, -9.82, 0) });
+physics.broadphase = new CANNON.SAPBroadphase(physics);
+physics.allowSleep = true;
+physics.defaultContactMaterial.friction = .45;
+physics.defaultContactMaterial.restitution = .05;
+
+const mats = createMaterials();
+const sky = new Sky(scene, renderer);
+const world = new World(scene, physics, mats);
+world.onFloor = p => p.x > GARAGE.x0 && p.x < GARAGE.x1 && p.z > GARAGE.z0 && p.z < GARAGE.z1;
+const items = new Items(scene, physics, mats);
+const car = new Car(scene, physics, items, mats, 20.5, 0, -Math.PI / 2);
+const player = new Player(scene, mats);
+const input = new Input($('game'));
+const dust = new Dust(scene);
+const sound = new EngineSound();
+
+let toastTime = 0;
+const say = text => { $('toast').textContent = text; toastTime = 3.5; };
+const room = roomFromUrl();
+let host = null, guest = null, selfId = 'host', hostSeen = false;
+const players = new Map([['host', player]]), remotes = new Map(); // remotes: ввод гостей
+const actions = new Actions({ scene, car, items, sky, players: () => [...players.values()] });
+const act = cmd => {
+  if (guest) return guest.send({ t: 'cmd', cmd });
+  const text = actions.run(player, cmd);
+  if (text) say(text);
+};
+const interaction = new Interaction(camera, player, car, items, act);
+if (!room) populateGarage(items); // гость получит предметы от хоста
+else car.remote = true;
+
+function ensurePlayer(id) {
+  if (!players.has(id)) players.set(id, new Player(scene, mats, mats.blue));
+  return players.get(id);
+}
+const net = { car, items, sky, scene, players, ensurePlayer, get selfId() { return selfId; } };
+
+const view = { yaw: 1.85, pitch: -.3, third: true, dist: 3.6, idle: 0 };
+const eye = new THREE.Vector3(), dir = new THREE.Vector3(), camRay = new THREE.Raycaster();
+
+function updateCamera(dt, lookX, lookY, zoom) {
+  view.yaw -= lookX * .0026;
+  view.pitch = THREE.MathUtils.clamp(view.pitch - lookY * .0026, -1.35, 1.2);
+  view.dist = THREE.MathUtils.clamp(view.dist + zoom * .5, 2, 10);
+  view.idle = lookX || lookY ? 0 : view.idle + dt;
+  dir.set(-Math.sin(view.yaw) * Math.cos(view.pitch), Math.sin(view.pitch), -Math.cos(view.yaw) * Math.cos(view.pitch));
+  const driving = player.driving;
+  if (driving) {
+    const x = driving === 'driver' ? .42 : -.42;
+    eye.copy(car.group.localToWorld(new THREE.Vector3(x, view.third ? 1.3 : 1.14, -.3)));
+    // камера мягко разворачивается по ходу машины
+    if (view.idle > 1.5 && Math.abs(car.speed) > 2) {
+      const f = new THREE.Vector3(0, 0, 1).applyQuaternion(car.group.quaternion);
+      const target = Math.atan2(-f.x, -f.z);
+      view.yaw += Math.atan2(Math.sin(target - view.yaw), Math.cos(target - view.yaw)) * Math.min(1, dt * 2);
+    }
+  } else eye.set(player.pos.x, player.pos.y + 1.6, player.pos.z);
+  player.head.visible = view.third;
+  if (view.third) {
+    let dist = view.dist + (driving ? 3 : 0);
+    const back = dir.clone().negate();
+    camRay.set(eye, back); camRay.far = dist;
+    const hit = camRay.intersectObjects(world.solidMeshes, false)[0];
+    if (hit) dist = Math.max(.6, hit.distance - .25);
+    camera.position.copy(eye).addScaledVector(back, dist);
+    if (!driving) { // вид из-за плеча, чтобы голова не закрывала прицел
+      const k = Math.min(1, dist / 2) * .6;
+      camera.position.x += Math.cos(view.yaw) * k; camera.position.z -= Math.sin(view.yaw) * k;
+    }
+    camera.position.y = Math.max(camera.position.y, heightAt(camera.position.x, camera.position.z) + .25);
+  } else camera.position.copy(eye);
+  camera.lookAt(camera.position.clone().add(dir));
+}
+
+function updateHud() {
+  const d = player.driving;
+  const h = Math.floor(sky.hour), m = Math.floor(sky.hour % 1 * 60);
+  $('clock').textContent = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  const bar = (label, v, max) => `<div class="g"><span>${label}</span><i><b style="width:${Math.min(100, v / max * 100)}%"></b></i></div>`;
+  $('gauges').innerHTML = (d ? `<div class="speed">${Math.round(Math.abs(car.speed) * 3.6)} <small>км/ч</small></div>` : '')
+    + bar('Бензин', car.fuel, 40) + bar('Масло', car.oil, 4) + bar('Антифриз', car.coolant, 6) + bar('Темп.', car.temp - 20, 100)
+    + `<div class="mass">Масса ${Math.round(car.mass)} кг · колёса ${car.wheelCount}/4</div>`;
+  const t = interaction.target?.item ?? null;
+  $('hint').textContent = player.held ? `В руках: ${player.held.def.name}${player.held.def.fluid ? ` (${player.held.amount.toFixed(1)} л)` : ''}` : t ? t.def.name : '';
+  const set = (id, label, key) => { const el = $(id); el.hidden = !label; if (label) el.textContent = touch ? label : `${label} [${key}]`; };
+  set('bPrimary', interaction.primaryLabel(), 'E');
+  set('bAction', interaction.actionLabel(), 'F');
+  set('bIgnition', d === 'driver' ? (car.running ? 'Заглушить' : 'Зажигание') : null, 'I');
+  set('bLights', d === 'driver' ? 'Фары' : null, 'L');
+  document.body.classList.toggle('driving', d === 'driver');
+  document.body.classList.toggle('sitting', !!d);
+  $('cross').hidden = !!d;
+  const km = Math.round(Math.hypot(car.body.position.x - 20.5, car.body.position.z)) / 1000;
+  $('trip').textContent = `${km.toFixed(2)} км от гаража`;
+}
+
+// Инвентарь: что стоит на машине и что осталось найти
+function renderInventory() {
+  const rows = Object.values(car.anchors).filter(a => !a.slot.id.startsWith('cargo')).map(({ slot }) => {
+    const it = car.installed[slot.id];
+    const names = { wheelFL: 'Колесо пер. левое', wheelFR: 'Колесо пер. правое', wheelRL: 'Колесо зад. левое', wheelRR: 'Колесо зад. правое', engine: 'Двигатель', radiator: 'Радиатор', battery: 'Аккумулятор', tank: 'Бензобак', steering: 'Руль', seatL: 'Сиденье водителя', seatR: 'Сиденье пассажира', doorL: 'Дверь левая', doorR: 'Дверь правая', hood: 'Капот', trunk: 'Багажник', bumperF: 'Бампер передний', bumperR: 'Бампер задний', lightL: 'Фара левая', lightR: 'Фара правая' };
+    return `<li class="${it ? 'ok' : ''}">${it ? '✔' : '○'} ${names[slot.id]}${it && slot.id === 'engine' ? ` (${it.def.name.split(' ')[1]})` : ''}</li>`;
+  });
+  $('slots').innerHTML = rows.join('');
+}
+
+// ---------- сеть ----------
+const status = text => { $('netStatus').textContent = text; };
+async function createRoom() {
+  if (netBlocked) return status('На странице claude.ai игроки не могут соединиться. Выложите файлы из архива на свой хостинг (например, GitHub Pages) и создайте комнату там.');
+  $('host').disabled = true; status('Создаю комнату…');
+  try {
+    host = await hostRoom({
+      onJoin: id => { ensurePlayer(id).pos.set(15, 0, -1.5); host.send(id, { t: 'spawn', pos: [15, 0, -1.5] }); say('Друг подключился'); status('Друг в игре'); },
+      onData: (id, d) => {
+        const p = players.get(id);
+        if (!p) return;
+        if (d.t === 'cmd') { const text = actions.run(p, d.cmd ?? {}); if (text) host.send(id, { t: 'say', text }); }
+        else if (d.t === 'me' && Array.isArray(d.pos) && d.pos.every(Number.isFinite)) {
+          if (!p.driving) { p.pos.fromArray(d.pos); p.yaw = +d.yaw || 0; p.moving = !!d.moving; }
+          remotes.set(id, d.input ?? {});
+        }
+      },
+      onLeave: id => {
+        const p = players.get(id);
+        actions.drop(p); p.group.removeFromParent(); players.delete(id); remotes.delete(id);
+        say('Друг вышел'); status('Ждём друга по той же ссылке');
+      },
+    });
+    $('link').value = host.link; $('linkBox').hidden = false;
+    status('Отправьте ссылку другу и вернитесь в игру. Пока ваша игра свёрнута, мир стоит на паузе.');
+  } catch (e) { status('Не получилось: ' + e.message); $('host').disabled = false; }
+}
+async function join() {
+  $('start').disabled = true; $('loading').hidden = false; $('loading').textContent = 'Подключаюсь к комнате…';
+  try {
+    guest = await joinRoom(room, {
+      onData: d => {
+        if (d.t === 'world') { applyWorld(d, net); hostSeen = true; }
+        else if (d.t === 'say') say(d.text);
+        else if (d.t === 'spawn') player.pos.fromArray(d.pos);
+        else if (d.t === 'full') say('В комнате уже два игрока');
+      },
+      onClose: () => { paused = true; $('intro').hidden = false; $('loading').hidden = false; $('loading').textContent = 'Связь с хостом потеряна. Обновите страницу, чтобы подключиться снова.'; },
+    });
+    players.delete('host'); selfId = guest.id; players.set(selfId, player);
+    $('intro').hidden = true; paused = false;
+  } catch (e) { $('loading').textContent = 'Не получилось: ' + e.message; $('start').disabled = false; }
+}
+$('host').addEventListener('click', createRoom);
+$('copy').addEventListener('click', () => { $('link').select(); navigator.clipboard?.writeText($('link').value).then(() => status('Ссылка скопирована'), () => {}); });
+
+// ---------- игровой цикл ----------
+let last = performance.now(), dustTimer = 0, hudTimer = 0, netTimer = 0, paused = true;
+function frame(now) {
+  const dt = Math.max(0, Math.min(.05, (now - last) / 1000)); last = now;
+  const { pressed, lookX, lookY, zoom } = input.consume();
+  const st = input.state;
+  if (!paused) {
+    if (pressed.has('view')) view.third = !view.third;
+    if (pressed.has('primary')) interaction.primary();
+    if (pressed.has('drop')) interaction.drop();
+    if (pressed.has('action')) interaction.action();
+    if (pressed.has('time')) act({ t: 'time' });
+    if (pressed.has('ignition')) { sound.start(); act({ t: 'ignition' }); }
+    if (pressed.has('lights')) act({ t: 'lights' });
+  }
+  if (pressed.has('inventory')) { $('inventory').hidden = !$('inventory').hidden; renderInventory(); }
+  if (pressed.has('coop')) $('coop').hidden = !$('coop').hidden;
+
+  if (guest) smoothWorld(dt, net);
+  else { // хост (или одиночная игра) считает мир
+    if (!paused && st.holdAction) { const t = actions.pour(player, dt); if (t) say(t); }
+    let drive = !paused && player.driving === 'driver' ? st : null;
+    for (const [id, inp] of remotes) {
+      const p = players.get(id);
+      if (p.driving === 'driver') drive = { throttle: Math.sign(inp.throttle || 0), steer: Math.max(-1, Math.min(1, +inp.steer || 0)), handbrake: !!inp.handbrake };
+      if (inp.holdAction) { const text = actions.pour(p, dt); if (text && netTimer > .05) host.send(id, { t: 'say', text }); }
+    }
+    car.update(dt, drive, world);
+    physics.step(1 / 60, dt, 4);
+  }
+  car.dt = dt;
+  car.sync(sky.night);
+  car.group.updateMatrixWorld();
+
+  for (const [id, p] of players) {
+    if (p.driving) p.sit(car);
+    else if (id === selfId) p.move(dt, paused ? { moveX: 0, moveY: 0 } : st, view.yaw, world, car);
+    else { if (p.moving) p.phase += dt * 9; p.grounded = true; p.animate(p.moving); }
+  }
+  player.group.visible = view.third || !!player.driving;
+
+  const everyone = [...players.values()].map(p => p.pos);
+  world.update(player.pos, [...everyone, car.body.position]);
+  if (!guest) {
+    items.update(world);
+    for (const pos of everyone) { // находки появляются у любого игрока
+      const k = Math.round(pos.z / CFG.poiSpacing);
+      if (k !== 0 && Math.abs(k * CFG.poiSpacing - pos.z) < 300) populatePoi(items, poiAt(k));
+    }
+  }
+  for (const p of players.values()) actions.carry(p);
+  updateCamera(dt, lookX, lookY, zoom);
+  camera.updateMatrixWorld();
+  interaction.update();
+  sky.update(dt, player.pos);
+  world.lamp.intensity = 4 + 14 * sky.night;
+
+  if ((netTimer += dt) > .066 && !paused) {
+    netTimer = 0;
+    if (host?.conns.size) host.broadcast(snapshot(net));
+    if (guest && hostSeen) guest.send({ t: 'me', pos: player.pos.toArray(), yaw: player.yaw, moving: player.moving, input: { throttle: st.throttle, steer: st.steer, handbrake: !!st.handbrake, holdAction: !!st.holdAction } });
+  }
+
+  if (Math.abs(car.speed) > 4 && Math.abs(car.body.position.x) > 4.6 && (dustTimer += dt) > .04) {
+    dustTimer = 0;
+    const back = [-.98, .98].map(x => car.group.localToWorld(new THREE.Vector3(x, -.55, -1.35)));
+    back.forEach(p => dust.emit(p));
+  }
+  dust.update(dt, sky.night);
+  sound.update(car, player.driving === 'driver' ? st.throttle : 0);
+
+  if (car.message) { say(car.message); host?.broadcast({ t: 'say', text: car.message }); car.message = null; }
+  if ((toastTime -= dt) <= 0) $('toast').textContent = '';
+  if ((hudTimer += dt) > .1) { hudTimer = 0; updateHud(); if (!$('inventory').hidden) renderInventory(); }
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+
+$('start').addEventListener('click', () => {
+  sound.start();
+  if (room) return void join();
+  $('intro').hidden = true; paused = false;
+});
+$('loading').hidden = true; $('start').disabled = false;
+if (room) { $('start').textContent = 'Присоединиться'; }
+requestAnimationFrame(frame);
+
+// доступ для отладки и автотестов
+window.game = { remotes, car, player, players, items, interaction, view, sky, physics, input, actions };

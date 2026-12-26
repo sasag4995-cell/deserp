@@ -1,0 +1,97 @@
+// Персонаж: модель, анимация и ходьба
+import * as THREE from 'three';
+import { CFG } from './config.js';
+import { box, mesh } from './materials.js';
+import { heightAt } from './world.js';
+
+export class Player {
+  constructor(scene, m, shirt = m.shirt) {
+    this.pos = new THREE.Vector3(15, 0, 3.2); this.vy = 0; this.yaw = 0; this.phase = 0;
+    this.held = null; this.moving = false; this.driving = null; // null | 'driver' | 'passenger'
+    this.group = new THREE.Group(); scene.add(this.group);
+    const capsule = (r, l, mat, x, y, z) => mesh(new THREE.CapsuleGeometry(r, l, 4, 10), mat, x, y, z);
+    this.body = new THREE.Group(); this.group.add(this.body);
+    this.torso = capsule(.2, .36, shirt, 0, 1.15, 0);
+    this.head = new THREE.Group(); this.head.position.y = 1.62;
+    this.head.add(mesh(new THREE.SphereGeometry(.17, 20, 16), m.skin), box(.04, .04, .02, m.dark, -.06, .02, .165), box(.04, .04, .02, m.dark, .06, .02, .165),
+      mesh(new THREE.CylinderGeometry(.3, .3, .025, 20), m.leather, 0, .11, 0), mesh(new THREE.CylinderGeometry(.14, .17, .14, 20), m.leather, 0, .18, 0));
+    this.body.add(this.torso, this.head);
+    const limb = (x, y, len, r, mat, end) => {
+      const g = new THREE.Group(); g.position.set(x, y, 0);
+      g.add(capsule(r, len - r, mat, 0, -len / 2, 0), end); end.position.set(0, -len - .02, end.userData.z ?? 0);
+      this.body.add(g); return g;
+    };
+    const shoe = () => { const s = box(.17, .1, .28, m.dark); s.userData.z = .05; return s; };
+    const hand = () => mesh(new THREE.SphereGeometry(.07, 10, 8), m.skin);
+    this.legs = [-1, 1].map(s => limb(s * .12, .83, .72, .095, m.jeans, shoe()));
+    this.arms = [-1, 1].map(s => limb(s * .3, 1.38, .56, .07, shirt, hand()));
+  }
+
+  move(dt, input, camYaw, world, car) {
+    const f = input.moveY, r = input.moveX;
+    let dx = -Math.sin(camYaw) * f + Math.cos(camYaw) * r, dz = -Math.cos(camYaw) * f - Math.sin(camYaw) * r;
+    const len = Math.hypot(dx, dz), moving = len > .1;
+    if (len > 1) { dx /= len; dz /= len; }
+    let speed = input.run ? CFG.runSpeed : CFG.walkSpeed;
+    if (this.held) speed *= 1 - Math.min(.55, this.held.def.mass / 350);
+    this.pos.x += dx * speed * dt; this.pos.z += dz * speed * dt;
+    this.#collide(world, car);
+
+    const ground = heightAt(this.pos.x, this.pos.z);
+    if (input.jump && this.grounded) this.vy = CFG.jumpSpeed;
+    this.vy -= 12 * dt; this.pos.y += this.vy * dt;
+    this.grounded = this.pos.y <= ground;
+    if (this.grounded) { this.pos.y = ground; this.vy = 0; }
+
+    if (moving) {
+      const target = Math.atan2(dx, dz);
+      this.yaw += Math.atan2(Math.sin(target - this.yaw), Math.cos(target - this.yaw)) * Math.min(1, dt * 12);
+      this.phase += dt * speed * 2.6;
+    }
+    this.animate(moving);
+  }
+
+  #collide(world, car) {
+    const R = .28, p = this.pos;
+    const pushBox = (q, minX, maxX, minZ, maxZ) => {
+      const cx = THREE.MathUtils.clamp(q.x, minX, maxX), cz = THREE.MathUtils.clamp(q.z, minZ, maxZ);
+      const dx = q.x - cx, dz = q.z - cz, d = Math.hypot(dx, dz);
+      if (d >= R) return false;
+      if (d > 1e-4) { q.x = cx + dx / d * R; q.z = cz + dz / d * R; }
+      else { // внутри: выталкиваем к ближайшей грани
+        const o = [q.x - minX + R, maxX - q.x + R, q.z - minZ + R, maxZ - q.z + R], i = o.indexOf(Math.min(...o));
+        if (i < 2) q.x += i ? o[1] : -o[0]; else q.z += i === 3 ? o[3] : -o[2];
+      }
+      return true;
+    };
+    for (const c of world.colliders) if (c.max.y > p.y + .3 && c.min.y < p.y + 1.6) pushBox(p, c.min.x, c.max.x, c.min.z, c.max.z);
+    car.group.updateMatrixWorld();
+    const l = car.group.worldToLocal(p.clone());
+    if (Math.abs(l.y) < 2 && pushBox(l, -.9, .9, -2.2, 2.2)) {
+      const w = car.group.localToWorld(l); p.x = w.x; p.z = w.z;
+    }
+  }
+
+  animate(moving) {
+    this.moving = moving;
+    this.grounded ??= true;
+    const s = moving ? Math.sin(this.phase) * .7 : 0;
+    this.legs[0].rotation.x = s; this.legs[1].rotation.x = -s;
+    if (!this.grounded) { this.legs[0].rotation.x = -.6; this.legs[1].rotation.x = .25; }
+    if (this.held) this.arms.forEach(a => a.rotation.x = -1.15);
+    else { this.arms[0].rotation.x = -s; this.arms[1].rotation.x = s; }
+    this.body.position.y = moving ? Math.abs(Math.cos(this.phase)) * .05 : 0;
+    this.body.rotation.set(0, 0, 0);
+    this.group.position.copy(this.pos); this.group.rotation.set(0, this.yaw, 0);
+  }
+
+  sit(car) {
+    const x = this.driving === 'driver' ? .42 : -.42;
+    this.group.position.copy(car.group.localToWorld(new THREE.Vector3(x, -.48, -.2)));
+    this.group.quaternion.copy(car.group.quaternion);
+    this.body.position.y = 0;
+    this.legs.forEach(l => l.rotation.x = -1.5);
+    this.arms.forEach(a => a.rotation.x = this.driving === 'driver' ? -1.2 : -.4);
+    this.pos.copy(car.group.position);
+  }
+}
